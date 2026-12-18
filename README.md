@@ -106,15 +106,24 @@ with every call: `curl -H 'Referer: http://<device-ip>/' …`.
 
 ## Building
 
-Manual trigger via [GitHub Actions](.github/workflows/build.yml):
+Via [GitHub Actions](.github/workflows/build.yml), two triggers:
 
-1. **Actions** → `Build Tasmota SML (1MB)` → **Run workflow**
-2. Enter an upstream Tasmota tag, e.g. `v16.0.0`
-3. A release of the same name is created with all assets attached
+- **Weekly (Monday 05:23 UTC):** builds the latest upstream release if this repository has no
+  release of that name yet. Otherwise the run ends after the first job.
+- **Manual:** **Actions** → `Build Tasmota SML (1MB)` → **Run workflow**, optionally with an upstream
+  tag (e.g. `v16.1.0`, empty = latest) and a source ref/SHA. An existing release of that name gets
+  its assets replaced.
 
 The workflow checks out upstream at that tag, copies `user_config_override.h` over it and runs
 `pio run -e tasmota`. The minimal image is built in a second pass **without** the override — with
 `USE_SCRIPT`/`USE_SML_M` it would be too large to serve its purpose.
+
+**Version guard:** before building, `TASMOTA_VERSION` in `tasmota_version.h` must match the tag.
+Upstream has tagged the commit *before* the version bump at least once (`v16.1.0` pointed at a
+development commit reporting `16.0.0.8`, so the device kept showing an update as available). In
+that case the workflow builds `master` instead, but only if master carries the right version and
+differs from the tag in nothing but `*.md` files and `tasmota_version.h`. Otherwise the run fails.
+The release notes name the exact source commit.
 
 Binaries are also uploaded as a workflow artifact (30 days), so a failure in the release step does
 not throw away the build.
@@ -163,7 +172,7 @@ Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE
 of Tasmota itself, and the release binaries are builds of Tasmota with the override applied, so they
 fall under it as well.
 
-**Corresponding source** of a release: the upstream Tasmota tag named in the release, plus
+**Corresponding source** of a release: the upstream Tasmota commit named in the release notes, plus
 `user_config_override.h` and the workflow in this repository at the commit the release was built from.
 Nothing else is added to the firmware.
 

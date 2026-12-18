@@ -4,21 +4,80 @@ on:
   workflow_dispatch:
     inputs:
       tasmota_tag:
-        description: 'Tasmota release tag (e.g. v16.0.0)'
-        required: true
-        default: 'v16.0.0'
+        description: 'Tasmota release tag (e.g. v16.1.0); empty = latest upstream release'
+        required: false
+        default: ''
+      tasmota_ref:
+        description: 'Optional source ref/SHA in arendst/Tasmota (default: the tag, auto-fixed if the tag lacks the version bump)'
+        required: false
+        default: ''
+  schedule:
+    - cron: '23 5 * * 1'   # weekly: build the latest upstream release if it has no release here yet
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      ref: ${{ steps.r.outputs.ref }}
+      skip: ${{ steps.r.outputs.skip }}
+    steps:
+      - name: Resolve tag and source commit
+        id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_TAG: ${{ needs.resolve.outputs.tag }}
+          IN_REF: ${{ github.event.inputs.tasmota_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          up=arendst/Tasmota
+          tag=${IN_TAG:-$(gh api repos/$up/releases/latest --jq .tag_name)}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = schedule ] && gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag exists here already - nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          IFS=. read -r a b c <<< "${tag#v}"
+          want=$(( (a<<24) | (b<<16) | (c<<8) ))
+          ver() { gh api "repos/$up/contents/tasmota/include/tasmota_version.h?ref=$1" --jq .content \
+                  | base64 -d | grep -o 'TASMOTA_VERSION = 0x[0-9A-Fa-f]*' | grep -o '0x.*'; }
+          ref=${IN_REF:-$(gh api repos/$up/commits/$tag --jq .sha)}
+          have=$(( $(ver "$ref") ))
+          if [ "$have" -ne "$want" ] && [ -z "$IN_REF" ]; then
+            # Upstream sometimes tags the commit before the version bump (v16.1.0 reports 16.0.0.8).
+            # Fall back to master if it carries the right version and differs only in docs/version.h.
+            m=$(gh api repos/$up/commits/master --jq .sha)
+            other=$(gh api "repos/$up/compare/$tag...$m" --jq \
+              '[.files[].filename | select(test("^(tasmota/include/tasmota_version\\.h|[^/]+\\.md)$") | not)] | length')
+            behind=$(gh api "repos/$up/compare/$tag...$m" --jq .behind_by)
+            if [ "$(( $(ver "$m") ))" -eq "$want" ] && [ "$other" -eq 0 ] && [ "$behind" -eq 0 ]; then
+              echo "::warning::$tag carries version $(printf 0x%08X "$have"); building master $m (only docs/version.h differ)"
+              ref=$m; have=$want
+            fi
+          fi
+          if [ "$have" -ne "$want" ]; then
+            echo "::error::Source $ref has TASMOTA_VERSION $(printf 0x%08X "$have"), tag $tag needs $(printf 0x%08X "$want")"
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "Building $tag from $ref"
+
   build:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write   # noetig fuer softprops/action-gh-release (Default ist read-only)
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - name: Checkout Tasmota
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: arendst/Tasmota
-          ref: ${{ github.event.inputs.tasmota_tag }}
+          ref: ${{ needs.resolve.outputs.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -32,7 +91,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.platformio
-          key: pio-${{ github.event.inputs.tasmota_tag }}
+          key: pio-${{ needs.resolve.outputs.tag }}
 
       - name: Install PlatformIO
         run: pip install platformio
@@ -56,7 +115,7 @@ jobs:
       - name: Upload artifacts (Netz, falls der Release-Schritt scheitert)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tasmota-sml-${{ github.event.inputs.tasmota_tag }}
+          name: tasmota-sml-${{ needs.resolve.outputs.tag }}
           path: |
             tasmota-sml.bin.gz
             tasmota-sml.bin
@@ -66,12 +125,13 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
-          tag_name: ${{ github.event.inputs.tasmota_tag }}
-          name: "Tasmota ${{ github.event.inputs.tasmota_tag }} SML"
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          name: "Tasmota ${{ needs.resolve.outputs.tag }} SML"
           body: |
             Tasmota firmware build with **SML support** for **1 MB ESP8266** devices (Hichi IR reader, Sonoff Basic, ESP-01).
 
-            Based on [Tasmota ${{ github.event.inputs.tasmota_tag }}](https://github.com/arendst/Tasmota/releases/tag/${{ github.event.inputs.tasmota_tag }}) with `USE_SCRIPT` + `USE_SML_M` enabled.
+            Based on [Tasmota ${{ needs.resolve.outputs.tag }}](https://github.com/arendst/Tasmota/releases/tag/${{ needs.resolve.outputs.tag }}) with `USE_SCRIPT` + `USE_SML_M` enabled.
+            Source commit: [`${{ needs.resolve.outputs.ref }}`](https://github.com/arendst/Tasmota/commit/${{ needs.resolve.outputs.ref }}).
 
             ## Assets
 
@@ -94,7 +154,7 @@ jobs:
 
             ```bash
             mkdir otasrv && cd otasrv
-            V=${{ github.event.inputs.tasmota_tag }}
+            V=${{ needs.resolve.outputs.tag }}
             curl -sL -O https://github.com/${{ github.repository }}/releases/download/$V/tasmota-sml.bin.gz
             curl -sL -O https://github.com/${{ github.repository }}/releases/download/$V/tasmota-minimal.bin.gz
             python3 -m http.server 9876 --bind 0.0.0.0
@@ -113,6 +173,7 @@ jobs:
 
             See the [README](https://github.com/${{ github.repository }}#readme) for verification
             steps and the SML vs. OBIS-ASCII script templates.
+          overwrite_files: true
           files: |
             tasmota-sml.bin.gz
             tasmota-sml.bin
