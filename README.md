@@ -63,9 +63,9 @@ device stays on the old firmware.
 ```bash
 # on a machine in the same LAN
 mkdir otasrv && cd otasrv
-V=v16.0.0
-curl -sL -O https://github.com/sonniboi/tasmota-sml-build/releases/download/$V/tasmota-sml.bin.gz
-curl -sL -O https://github.com/sonniboi/tasmota-sml-build/releases/download/$V/tasmota-minimal.bin.gz
+B=https://github.com/sonniboi/tasmota-sml-build/releases/latest/download
+curl -fsL -O $B/tasmota-sml.bin.gz
+curl -fsL -O $B/tasmota-minimal.bin.gz
 python3 -m http.server 9876 --bind 0.0.0.0
 
 # then, against the device (replace both IPs)
