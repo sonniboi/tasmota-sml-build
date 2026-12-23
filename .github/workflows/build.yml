@@ -14,6 +14,13 @@ on:
   schedule:
     - cron: '23 5 * * 1'   # weekly: build the latest upstream release if it has no release here yet
 
+permissions:
+  contents: read   # the build job raises this to write for the release
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
 jobs:
   resolve:
     runs-on: ubuntu-latest
@@ -26,7 +33,7 @@ jobs:
         id: r
         env:
           GH_TOKEN: ${{ github.token }}
-          IN_TAG: ${{ needs.resolve.outputs.tag }}
+          IN_TAG: ${{ github.event.inputs.tasmota_tag }}
           IN_REF: ${{ github.event.inputs.tasmota_ref }}
           EVENT: ${{ github.event_name }}
         run: |
